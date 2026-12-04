@@ -159,7 +159,7 @@ var token='',page='index.html',sha='',original='',doc=null,dirty=false,pickTarge
 var $=function(s){return document.querySelector(s)},frame=$('#frame');
 
 function toast(t,bad){var e=$('#toast');e.textContent=t;e.className=bad?'bad':'';e.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(function(){e.hidden=true},bad?9000:4000)}
-function setDirty(v){dirty=v;$('#save').disabled=!v;$('#state').textContent=v?'Есть несохранённые правки':'Без изменений';$('#state').className=v?'dirty':''}
+function setDirty(v){dirty=v;$('#save').disabled=!v||LOCAL;$('#state').textContent=LOCAL?'Локальный просмотр без публикации':v?'Есть несохранённые правки':'Без изменений';$('#state').className=v?'dirty':''}
 function store(k,v){try{v===undefined?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}
 function read(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
 
@@ -174,7 +174,7 @@ function gh(path,opt){
 }
 function putFile(path,content64,message,prevSha){
  var body={message:message,content:content64,branch:BRANCH};if(prevSha)body.sha=prevSha;
- if(LOCAL){console.log('LOCAL save',path,content64.length);return Promise.resolve({content:{sha:'local'}})}
+ if(LOCAL)return Promise.reject(new Error('Локальный просмотр не публикует изменения. Откройте редактор на сайте'));
  return gh('/contents/'+path,{method:'PUT',body:JSON.stringify(body)});
 }
 
@@ -215,12 +215,28 @@ function prepare(){
  doc.documentElement.classList.toggle('cms-show',hiddenOn);
  markEditable(doc.body);
  doc.addEventListener('input',function(){setDirty(true)});
+ doc.addEventListener('focusin',function(e){
+  var el=e.target;
+  if(!el.isContentEditable)return;
+  // Неразрывные пробелы из готовой страницы мешают править текст на телефоне.
+  var walker=doc.createTreeWalker(el,NodeFilter.SHOW_TEXT),node;
+  while(node=walker.nextNode())if(node.nodeValue.includes('\u00a0'))node.nodeValue=node.nodeValue.replace(/\u00a0/g,' ');
+ });
  doc.addEventListener('keydown',function(e){
   if(e.key!=='Enter')return;
   e.preventDefault();
   if(e.shiftKey)doc.execCommand('insertLineBreak');
  });
- doc.addEventListener('paste',function(e){e.preventDefault();doc.execCommand('insertText',false,e.clipboardData.getData('text/plain'))});
+ doc.addEventListener('paste',function(e){
+  if(!e.target.isContentEditable)return;
+  e.preventDefault();
+  var text=e.clipboardData.getData('text/plain');
+  if(!doc.execCommand('insertText',false,text)){
+   var sel=doc.getSelection();if(!sel.rangeCount)return;
+   var range=sel.getRangeAt(0);range.deleteContents();range.insertNode(doc.createTextNode(text));
+   range.collapse(false);sel.removeAllRanges();sel.addRange(range);setDirty(true);
+  }
+ });
  doc.addEventListener('click',function(e){
   var a=e.target.closest('a,button');if(a)e.preventDefault();
   var img=e.target.closest('img');
@@ -349,10 +365,13 @@ $('#save').onclick=function(){
  if(html.length<original.length*0.5||html.indexOf('</body>')<0){toast('Сохранение остановлено: страница выглядит повреждённой. Нажмите «Отменить правки»',true);return}
  $('#save').disabled=true;toast('Сохраняю...');
  putFile(page,b64(html),'Правка сайта из конструктора: '+page,sha).then(function(r){
+  if(!r.content||!r.content.sha)throw new Error('GitHub не подтвердил запись файла');
   sha=r.content.sha;original=html;setDirty(false);toast('Сохранено. Сайт обновится через 1-2 минуты');
  }).catch(function(e){
   $('#save').disabled=false;
-  toast(/409|does not match/.test(e.message)?'Страницу изменили в другом окне. Откройте её заново и повторите правку':'Не удалось сохранить. '+e.message,true);
+  var message=/409|does not match/.test(e.message)?'Страницу изменили в другом окне. Обновите её и повторите правку':
+   /401|403/.test(e.message)?'Нет доступа на запись. Проверьте срок действия ключа GitHub и право Contents: Read and write':e.message;
+  toast('Не удалось сохранить. '+message,true);
  });
 };
 $('#reset').onclick=function(){if(dirty&&!confirm('Отменить все несохранённые правки?'))return;active=null;load(page)};
